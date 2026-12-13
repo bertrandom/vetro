@@ -2087,13 +2087,14 @@ namespace Launcher
         private static bool _bannerOff;
         private static double _bannerAskedAt = -1;
         private static string _bannerMarkPath;
-        // The press waiting for the receiver's report: the level before it, the level drawn, presses since, and the poll.
-        private static int _sbBefore = -1, _sbShown = -1, _sbPresses, _sbDirection, _sbPolls;
+        // Presses to the receiver (one out at a time), the level drawn, and the poll that reads the receiver's reports.
+        private static readonly CecPresses SoundbarPresses = new CecPresses();
+        private static int _sbShown = -1, _sbPolls;
         private static bool _sbMutedBefore, _sbMuteKey;
         private static IntPtr _sbTimer;
         private static readonly Efl.TaskCb SoundbarPollCb = OnSoundbarPoll;
         private const double SoundbarPollSeconds = 0.05, BannerAgainSeconds = 5;
-        private const int SoundbarPollsMax = 30;   // 1.5 s: a receiver reports in 0.2-0.5 s
+        private const int SoundbarPollsMax = 40;   // 2 s for a Mute report; Vol presses time out on their own (CecPresses.Timeout)
         private static int _pillScreenW = DefaultScreenW, _pillScreenH = DefaultScreenH;
 
         private const string MuteKey = "memory/org.tizen.tv-viewer/mute_status";
@@ -2488,41 +2489,61 @@ namespace Launcher
             int level; bool muted;
             if (!_cec.TryRead(out level, out muted)) return false;
             BannerOff();
-            int rc = CecVolume.SendKey(native);
-            if (rc != 0) { Log("soundbar: the key could not be sent rc=" + rc); return false; }
-            bool waiting = _sbTimer != IntPtr.Zero;
+            double now = Efl.ecore_time_get();
             int direction = key == Command.VolUp ? 1 : key == Command.VolDown ? -1 : 0;
-            // A held Vol repeats before the receiver has answered: the next level counts on from the one drawn.
-            if (!waiting || direction != _sbDirection || direction == 0) { _sbBefore = level; _sbMutedBefore = muted; _sbPresses = 0; }
-            _sbDirection = direction;
-            _sbMuteKey = direction == 0;
-            _sbPresses++;
-            _sbPolls = 0;
-            int from = waiting && direction != 0 && _sbShown >= 0 ? _sbShown : level;
-            _sbShown = direction == 0 ? level : SoundbarSteps.Predict(from, direction);
-            Log("soundbar: " + native + " sent, level " + level + (muted ? " muted" : "") + ", drawing " + _sbShown);
-            ShowPill(_sbShown, direction == 0 && !muted, 0);   // Mute draws the state it toggles to; Vol unmutes the receiver
-            if (!waiting) _sbTimer = Efl.ecore_timer_add(SoundbarPollSeconds, SoundbarPollCb, IntPtr.Zero);
+            if (direction == 0)
+            {
+                // Mute: sent at once; the bar shows the state it toggles to, then the one reported.
+                if (CecVolume.SendKey(native) != 0) { Log("soundbar: the key could not be sent"); return false; }
+                SoundbarPresses.Reset();
+                _sbMuteKey = true; _sbMutedBefore = muted; _sbPolls = 0; _sbShown = level;
+                Log("soundbar: " + native + " sent, level " + level + (muted ? " muted" : "") + ", drawing " + level);
+                ShowPill(level, !muted, 0);
+            }
+            else
+            {
+                _sbMuteKey = false;
+                CecPresses.Step step = SoundbarPresses.Press(direction, level, now);
+                if (step == CecPresses.Step.Done) return true;   // two presses already wait: this one is let go, the bar stays as drawn
+                if (step == CecPresses.Step.Send && CecVolume.SendKey(native) != 0) { Log("soundbar: the key could not be sent"); SoundbarPresses.Reset(); return false; }
+                // The next level counts on from the one drawn while presses are on their way.
+                int from = _sbShown >= 0 && _sbTimer != IntPtr.Zero ? _sbShown : level;
+                _sbShown = SoundbarSteps.Predict(from, direction);
+                Log("soundbar: " + native + (step == CecPresses.Step.Send ? " sent" : " waits") + ", level " + level + (muted ? " muted" : "") + ", drawing " + _sbShown);
+                ShowPill(_sbShown, false, 0);   // Vol unmutes the receiver
+            }
+            if (_sbTimer == IntPtr.Zero) _sbTimer = Efl.ecore_timer_add(SoundbarPollSeconds, SoundbarPollCb, IntPtr.Zero);
             return true;
         }
 
-        /// <summary>Reads the receiver's report until it comes (or 1.5 s), and draws the bar with it.</summary>
+        /// <summary>Reads the receiver's reports: sends the presses that wait, one per report, and draws the level once none is left.</summary>
         private static byte OnSoundbarPoll(IntPtr data)
         {
             try
             {
                 int level = _sbShown; bool muted = false;
                 bool read = _cec != null && _cec.TryRead(out level, out muted);
-                bool changed = read && (_sbMuteKey ? muted != _sbMutedBefore : level != _sbBefore);
-                if (changed || ++_sbPolls >= SoundbarPollsMax)
+                _sbPolls++;
+                bool done;
+                if (_sbMuteKey) done = (read && muted != _sbMutedBefore) || _sbPolls >= SoundbarPollsMax;
+                else if (!read) { SoundbarPresses.Reset(); done = true; }
+                else
                 {
-                    if (changed && !_sbMuteKey) SoundbarSteps.Learn(_sbBefore, level, _sbPresses);
-                    Log("soundbar: " + (changed ? "receiver reports " + level + (muted ? " muted" : "") + " after " + _sbPolls * 50 + " ms" : "no report from the receiver; it stays at " + level));
-                    if (read) ShowPill(level, muted, 0);
-                    _sbTimer = IntPtr.Zero; _sbShown = -1; _sbPresses = 0;
-                    return 0;   // ecore frees the timer
+                    CecPresses.Step step = SoundbarPresses.Observe(level, Efl.ecore_time_get());
+                    if (step == CecPresses.Step.Send)
+                    {
+                        string native = SoundbarPresses.Direction > 0 ? "XF86AudioRaiseVolume" : "XF86AudioLowerVolume";
+                        if (CecVolume.SendKey(native) != 0) { Log("soundbar: the key could not be sent"); SoundbarPresses.Reset(); }
+                        else Log("soundbar: " + native + " sent after the report of " + level);
+                    }
+                    done = !SoundbarPresses.Busy;
                 }
-                return 1;
+                if (!done) return 1;
+                if (!_sbMuteKey && SoundbarPresses.ObservedStep > 0) SoundbarSteps.Learn(level - SoundbarPresses.ObservedStep, level, 1);
+                Log("soundbar: receiver reports " + level + (muted ? " muted" : "") + " after " + _sbPolls * 50 + " ms");
+                if (read) ShowPill(level, muted, 0);
+                _sbTimer = IntPtr.Zero; _sbShown = -1; _sbPolls = 0;
+                return 0;   // ecore frees the timer
             }
             catch (Exception ex) { Log("soundbar poll: " + ex.Message); _sbTimer = IntPtr.Zero; return 0; }
         }

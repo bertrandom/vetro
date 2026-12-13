@@ -45,7 +45,7 @@ namespace Launcher.Native
         /// <summary>
         /// Presses and releases a Vol key at the service, as Samsung's volume app does (D-Bus, the volume app's own channel): the service
         /// sends it over HDMI-CEC and the receiver reports its new level. The service wants a real time (ms since boot) and a short press.
-        /// Started in the background: a held Vol repeats several times a second.
+        /// Started in the background; one press at a time (see <see cref="CecPresses"/>).
         /// </summary>
         public static int SendKey(string native)
         {

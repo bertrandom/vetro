@@ -133,6 +133,75 @@ namespace Launcher.Core
         }
     }
 
+    /// <summary>
+    /// Vol presses to a receiver over HDMI-CEC, one at a time: the next press goes only once the receiver has reported the level of the
+    /// last one (or has not, after <see cref="Timeout"/>), and <see cref="Gap"/> after that report. The receiver takes quick presses, but
+    /// the CEC service then misses some of its reports and keeps a level that is behind. Sonos Arc, 2026-12-13, checked against the
+    /// Arc's own volume: a second press right after the first report left the service at 20 with the Arc at 18 (one run in two); 0.3 s
+    /// and 0.6 s after it, eight runs out of eight agreed. Presses that come meanwhile wait, two at most (three quick taps all land; a
+    /// held Vol stops soon after it is let go). The bar shows the level the presses head for, then, once none is out or waiting, the
+    /// level reported.
+    /// </summary>
+    internal sealed class CecPresses
+    {
+        // No report: the press is taken as lost (or the level is at its end) and the next one goes. A report can take over 0.8 s
+        // (Arc, the second of three quick presses, twice in a row).
+        public const double Timeout = 1.2;
+        public const double Gap = 0.35;      // after a report, before the next press
+        public const int MaxWaiting = 2;
+        public enum Step { Wait, Send, Done }
+
+        private bool _out;
+        private int _sentLevel, _waiting, _waitingDirection, _lastDirection, _taken, _takenSum;
+        private bool _timedOut;
+        private double _sentAt, _readyAt = double.MinValue;
+
+        /// <summary>A press is out, or waits: the bar is not final yet.</summary>
+        public bool Busy { get { return _out || _waiting > 0; } }
+        /// <summary>The direction of the press to send on <see cref="Step.Send"/>.</summary>
+        public int Direction { get { return _lastDirection; } }
+        /// <summary>
+        /// The level per press the receiver showed, from the presses it took since the last Done (0: none, or a press timed out: its
+        /// late report then lands on the next press, which would look like a step of two presses).
+        /// </summary>
+        public int ObservedStep { get { return !_timedOut && _taken > 0 && _takenSum % _taken == 0 ? _takenSum / _taken : 0; } }
+
+        /// <summary>A Vol press (+1, -1) at time <paramref name="now"/>, the level read then: Send (send it now), Wait (queued) or Done (dropped).</summary>
+        public Step Press(int direction, int level, double now)
+        {
+            if (!Busy) { _taken = 0; _takenSum = 0; _timedOut = false; }
+            if (!_out && _waiting == 0 && now >= _readyAt) { Sent(direction, level, now); return Step.Send; }
+            if (_waiting > 0 && direction != _waitingDirection) _waiting = 0;   // turned round: the other way's presses are let go
+            if (_waiting >= MaxWaiting) return Step.Done;
+            _waitingDirection = direction; _waiting++;
+            return Step.Wait;
+        }
+
+        /// <summary>One reading of the level: Send (the next press goes now, see Direction), Done (draw this level) or Wait.</summary>
+        public Step Observe(int level, double now)
+        {
+            if (_out)
+            {
+                if (level == _sentLevel && now - _sentAt < Timeout) return Step.Wait;
+                if (level != _sentLevel) { _taken++; _takenSum += Math.Abs(level - _sentLevel); _readyAt = now + Gap; }
+                else { _timedOut = true; _readyAt = now; }
+                _out = false;
+            }
+            if (_waiting == 0) return Step.Done;
+            if (now < _readyAt) return Step.Wait;
+            _waiting--; Sent(_waitingDirection, level, now);
+            return Step.Send;
+        }
+
+        /// <summary>Lets every press go (the level cannot be read any more).</summary>
+        public void Reset() { _out = false; _waiting = 0; _readyAt = double.MinValue; }
+
+        private void Sent(int direction, int level, double now)
+        {
+            _out = true; _sentLevel = level; _sentAt = now; _lastDirection = direction;
+        }
+    }
+
     /// <summary>The little of a 32-bit little-endian ARM ELF executable the layout needs: its dynamic symbols and its loaded segments.</summary>
     internal sealed class Elf32
     {

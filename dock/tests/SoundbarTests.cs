@@ -50,6 +50,56 @@ namespace Launcher.Tests
                 T.Eq(m.Step, 1, "an implausible jump (20 in one press) is not learnt");
             });
 
+            T.Run("soundbar: quick presses go one at a time, each a moment after the receiver's report", () =>
+            {
+                var p = new CecPresses(); var S = CecPresses.Step.Send; var W = CecPresses.Step.Wait; var D = CecPresses.Step.Done;
+                double g = CecPresses.Gap;
+                // 14, three quick Vol+: the first goes, two wait.
+                T.Eq(p.Press(1, 14, 0.00), S, "the first press goes at once");
+                T.Eq(p.Press(1, 14, 0.10), W, "the second waits for the first's report");
+                T.Eq(p.Press(1, 14, 0.20), W, "the third waits too");
+                T.Eq(p.Press(1, 14, 0.25), D, "a fourth is let go: two wait at most");
+                T.Eq(p.Observe(14, 0.30), W, "no report yet: nothing else goes");
+                T.Eq(p.Observe(16, 0.40), W, "16 reported: the second waits a moment more (the service misses a report that follows at once)");
+                T.Eq(p.Observe(16, 0.40 + g - 0.01), W, "not yet");
+                T.Eq(p.Observe(16, 0.40 + g), S, "now the second goes");
+                T.Eq(p.Observe(18, 1.00), W, "18");
+                T.Eq(p.Observe(18, 1.00 + g), S, "the third goes");
+                T.True(p.Busy, "not final while a press is out");
+                T.Eq(p.Observe(20, 1.60), D, "20: none left, the bar draws 20");
+                T.True(!p.Busy, "final");
+                T.Eq(p.ObservedStep, 2, "the receiver moved 2 per press");
+                T.Eq(p.Press(1, 20, 1.70), W, "a tap just after the last report waits its moment too");
+                T.Eq(p.Observe(20, 1.60 + g), S, "and then goes");
+            });
+
+            T.Run("soundbar: a press without a report, and turning round", () =>
+            {
+                var p = new CecPresses(); var S = CecPresses.Step.Send; var W = CecPresses.Step.Wait; var D = CecPresses.Step.Done;
+                double g = CecPresses.Gap, t = CecPresses.Timeout;
+                p.Press(1, 100, 0.0);
+                T.Eq(p.Observe(100, t - 0.01), W, "no report yet");
+                T.Eq(p.Observe(100, t + 0.01), D, "no report in time (its end of the range): final as it is");
+                T.Eq(p.ObservedStep, 0, "nothing learnt from it");
+
+                // A slow report: the second press times out and the third goes; both land in one report. No step is learnt from it.
+                p.Press(1, 18, 2.0); p.Press(1, 18, 2.1); p.Press(1, 18, 2.2);
+                T.Eq(p.Observe(20, 2.4), W, "20");
+                T.Eq(p.Observe(20, 2.4 + g), S, "the second goes");
+                T.Eq(p.Observe(20, 2.4 + g + t + 0.01), S, "its report is late: the third goes anyway");
+                T.Eq(p.Observe(24, 5.0), D, "24: both landed");
+                T.Eq(p.ObservedStep, 0, "+2 then +4 says nothing about the step (it would read 3)");
+
+                p.Press(1, 20, 8.0); p.Press(1, 20, 8.1); p.Press(-1, 20, 8.2);
+                T.Eq(p.Observe(22, 8.4), W, "the Vol+ out reports; the waiting Vol+ was let go for the Vol-");
+                T.Eq(p.Observe(22, 8.4 + g), S, "the Vol- goes");
+                T.Eq(p.Direction, -1, "it is a Vol-");
+                T.Eq(p.Observe(20, 9.2), D, "back to 20");
+
+                p.Press(1, 30, 12.0); p.Press(1, 30, 12.1); p.Reset();
+                T.True(!p.Busy, "Reset lets every press go");
+            });
+
             T.Run("soundbar: only a receiver on HDMI is driven over HDMI-CEC", () =>
             {
                 foreach (int s in new[] { 2, 8, 12, 17 }) T.True(OutputPickerModel.ReceiverOnHdmi(s), "receiver output " + s);
