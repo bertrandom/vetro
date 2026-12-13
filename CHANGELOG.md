@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Vetro UI
+
+- **Soundbar level** (On-screen displays, under Volume bar; off by default). With a receiver or soundbar on HDMI ARC or eARC, Samsung's bar has no level, and Vetro's bar used to step aside for it. With this on, the launcher sends Vol and Mute to Samsung's HDMI-CEC service itself, keeps Samsung's volume bar and mute icon off and shows the level the receiver reports. The bar first shows the expected level, then the reported one 0.2–0.5 s later; the step is learnt from the reports (2 per press on a Sonos Arc). The level is read from the CEC service's memory, at an address worked out from the service's own binary at each start, so a firmware that moves or renames it makes Vol go to Samsung as before. Samsung's bar is switched back on before Vol goes to Samsung for any other output, and when the option or the launcher stops. Tried on a 2022 Q-series TV (firmware 1720.7) with a Sonos Arc on HDMI 3; Art Mode passes no Vol to the receiver either way.
+
 ## 0.7.6 — 2026-12-13
 
 ### Performance and memory
